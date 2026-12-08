@@ -1025,7 +1025,7 @@
           bindTip(td, function () {
             if (!x.n) return [s.name, q.name, 'Nicio încercare.'];
             return [s.name, q.name,
-              plural(x.n, 'încercare', 'încercări') + ' · ' + x.pass + ' promovate (prag ' + fmt(q.pass) + ')',
+              plural(x.n, 'încercare', 'încercări') + ' · ' + plural(x.pass, 'promovată', 'promovate') + ' (prag ' + fmt(q.pass) + ')',
               'Media celor mai bune ' + (x.top.length < 3 ? x.top.length + ' (are mai puțin de 3)' : '3') + ': ' + fmt(x.avg3),
               'Notele luate în calcul: ' + x.top.map(fmt).join(', '),
               'Cea mai bună: ' + fmt(x.best) + ' · ultima: ' + fmtDate(x.last)];
@@ -1094,7 +1094,7 @@
         return {
           label: d.s.name, value: String(d.x.n),
           segs: [{ v: d.x.pass, cls: 'seg-pass' }, { v: d.x.below + Math.max(0, ungraded), cls: 'seg-below' }],
-          aria: d.s.name + ': ' + plural(d.x.n, 'încercare', 'încercări') + ', ' + d.x.pass + ' promovate',
+          aria: d.s.name + ': ' + plural(d.x.n, 'încercare', 'încercări') + ', ' + plural(d.x.pass, 'promovată', 'promovate'),
           tip: [d.s.name, plural(d.x.n, 'încercare', 'încercări'), 'Promovate: ' + d.x.pass + ' · sub prag: ' + d.x.below, 'Ultima: ' + fmtDateTime(d.x.last)],
           onClick: function () { openStudent(st, d.s.id); }
         };
@@ -1156,7 +1156,7 @@
           return {
             label: d.s.name, value: String(d.t.n),
             segs: [{ v: d.t.pass, cls: 'seg-pass' }, { v: d.t.below + Math.max(0, ungraded), cls: 'seg-below' }],
-            aria: d.s.name + ': ' + plural(d.t.n, 'încercare', 'încercări') + ', ' + d.t.pass + ' promovate',
+            aria: d.s.name + ': ' + plural(d.t.n, 'încercare', 'încercări') + ', ' + plural(d.t.pass, 'promovată', 'promovate'),
             tip: [d.s.name, plural(d.t.n, 'încercare', 'încercări') + ' la ' + plural(d.t.tests, 'test', 'teste') + ' din ' + st.course.quizzes.length, 'Promovate: ' + d.t.pass + ' · sub prag: ' + d.t.below, 'Ultima: ' + fmtDateTime(d.t.last)],
             onClick: function () { openStudent(st, d.s.id); }
           };
