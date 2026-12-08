@@ -7,7 +7,10 @@ Rapoartele testelor de pe [mditstep.md](https://mditstep.md), pe cursuri și gru
 - numărul total de încercări la toate testele cursului;
 - fișa fiecărui student, cu toate notele;
 - administrare: suspendarea sau reactivarea unui cont, scoaterea din cohortă, ștergerea contului, ștergerea cohortei, fiecare cu confirmare;
-- export CSV pentru Excel.
+- export CSV pentru Excel;
+- comutatorul „Doar Zona Nord (BACN…)”, pornit implicit, pe paginile cursurilor și pe pagina Cohorte. Prefixul se schimbă în `CFG.zone` din `app.js`.
+
+Pe pagina de autentificare, animația din fundal (`fx.js`) arată încercările care urcă spre pragul de 70 de puncte. Cele care trec de prag se aprind în auriu și se leagă între ele. Dacă sistemul cere mișcare redusă, animația stă pe loc.
 
 ## Cum funcționează
 

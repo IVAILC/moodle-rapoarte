@@ -16,7 +16,9 @@
     defaultPass: 70,
     // praguri diferite de 70 (curs|denumirea testului), vezi acces-teste.md
     passOverrides: { '3|Test Final GMetrix V1': 67.3 },
-    courseColors: { 2: '#3346B8', 3: '#1A5FC2', 4: '#0D4C79', 5: '#0A72B0', 6: '#0B6E80' }
+    courseColors: { 2: '#3346B8', 3: '#1A5FC2', 4: '#0D4C79', 5: '#0A72B0', 6: '#0B6E80' },
+    // implicit se văd doar cohortele zonei tale; comutatorul le arată pe toate
+    zone: { prefix: 'BACN', label: 'Zona Nord' }
   };
 
   // ------------------------------------------------------------------ Utilitare
@@ -93,6 +95,26 @@
     set(k, v) { try { localStorage.setItem('rapoarte.' + k, v); } catch (e) { /* fără stocare */ } },
     del(k) { try { localStorage.removeItem('rapoarte.' + k); } catch (e) { /* fără stocare */ } }
   };
+
+  // ------------------------------------------------------------------ Zona
+  function zoneOn() { return store.get('zona') !== 'toate'; }
+  function setZoneOn(v) { store.set('zona', v ? 'nord' : 'toate'); }
+  function inZone(cohort) { return norm(cohort.name).indexOf(norm(CFG.zone.prefix)) === 0; }
+
+  // Comutator: implicit doar cohortele zonei; oprit, toate cohortele
+  function zoneSwitch(onChange) {
+    const on = zoneOn();
+    const btn = h('button', { class: 'switch', type: 'button', role: 'switch', 'aria-checked': String(on) },
+      h('span', { class: 'switch-track', 'aria-hidden': 'true' }, h('span', { class: 'switch-thumb' })),
+      h('span', null, 'Doar ' + CFG.zone.label + ' (' + CFG.zone.prefix + '…)'));
+    btn.addEventListener('click', function () {
+      const v = btn.getAttribute('aria-checked') !== 'true';
+      btn.setAttribute('aria-checked', String(v));
+      setZoneOn(v);
+      onChange(v);
+    });
+    return btn;
+  }
 
   // ------------------------------------------------------------------ Sesiune
   const SESSION_KEY = 'rapoarte.sesiune';
@@ -438,6 +460,7 @@
 
   function shell(active, crumbs, content, color) {
     hideTip();
+    if (window.LoginFx) window.LoginFx.stop();
     const nav = h('nav', { class: 'topnav', 'aria-label': 'Secțiuni' },
       h('a', { href: '#/', class: active === 'curs' ? 'active' : null, 'aria-current': active === 'curs' ? 'page' : null }, 'Cursuri'),
       h('a', { href: '#/cohorte', class: active === 'cohorte' ? 'active' : null, 'aria-current': active === 'cohorte' ? 'page' : null }, 'Cohorte'));
@@ -682,15 +705,15 @@
     const user = h('input', { class: 'input', id: 'utilizator', name: 'username', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
     const pass = h('input', { class: 'input', id: 'parola', name: 'password', type: 'password', autocomplete: 'current-password', required: true });
     const err = h('div', { class: 'form-error', role: 'alert', hidden: !(msg && !isInfo) }, msg && !isInfo ? msg : '');
-    const btn = h('button', { class: 'btn btn-primary', type: 'submit' }, 'Intră');
+    const btn = h('button', { class: 'btn btn-gold', type: 'submit' }, 'Intră');
     const form = h('form', { class: 'login-card', novalidate: true },
-      h('h2', null, 'Autentificare'),
+      h('h2', null, 'Intră cu contul Moodle'),
       msg && isInfo ? h('div', { class: 'form-info' }, msg) : null,
       err,
       field('Utilizator Moodle', user),
       field('Parolă', pass),
       btn,
-      h('p', { class: 'login-note' }, 'Folosești contul tău de la mditstep.md. Parola merge direct la Moodle, iar site-ul nu o păstrează. După ' + CFG.idleMinutes + ' de minute fără activitate ieși automat.'));
+      h('p', { class: 'login-note' }, 'Contul de la mditstep.md. Parola merge direct la Moodle, iar site-ul nu o păstrează. După ' + CFG.idleMinutes + ' de minute fără activitate ieși automat.'));
     form.addEventListener('submit', async function (e) {
       e.preventDefault();
       if (!user.value.trim() || !pass.value) {
@@ -715,13 +738,18 @@
         pass.focus();
       }
     });
+    const canvas = h('canvas', { class: 'login-canvas', 'aria-hidden': 'true' });
+    const title = h('h1', { class: 'login-title' }, 'Rapoarte Moodle');
     fill($app, h('div', { class: 'login-page' },
+      canvas,
+      h('header', { class: 'login-top' }, h('span', { class: 'login-brand' }, 'Step IT Academy Moldova')),
       h('div', { class: 'login-wrap' },
         h('div', { class: 'login-intro' },
-          h('p', { class: 'eyebrow' }, 'STEP IT Academy Moldova'),
-          h('h1', { class: 'login-title' }, 'Rapoarte ', h('span', null, 'Moodle')),
-          h('p', { class: 'login-lead' }, 'Rezultatele testelor pe cursuri și grupe: câte încercări are fiecare student și media celor mai bune 3 rezultate la fiecare test.')),
+          title,
+          h('p', { class: 'login-lead' }, 'Încercările și notele elevilor, pe cursuri și grupe.'),
+          h('p', { class: 'login-legend' }, h('span', { class: 'login-line', 'aria-hidden': 'true' }), 'Linia aurie din fundal e pragul de promovare: 70 de puncte din 100.')),
         form)));
+    if (window.LoginFx) { window.LoginFx.start(canvas); window.LoginFx.decode(title, 'Rapoarte Moodle'); }
     user.focus();
   }
 
@@ -767,18 +795,31 @@
         return h('a', { class: 'cohort-card' + (special ? ' special' : ''), href: href }, h('span', { class: 'name' }, name), h('span', { class: 'meta' }, meta));
       };
       const others = r[2].length - g.list.length;
+      const zon = zoneOn();
+      const shown = zon ? g.list.filter(function (x) { return inZone(x.cohort); }) : g.list;
+      const hiddenHere = g.list.length - shown.length;
+      const zoneStudents = new Set();
+      g.list.forEach(function (x) { if (inZone(x.cohort)) x.cohort.members.forEach(function (id) { if (course.byId.has(id)) zoneStudents.add(id); }); });
       shell('curs', [{ text: 'Cursuri', href: '#/' }, { text: info.name }], h('div', null,
         pageHead({
           eyebrow: info.short, title: info.name,
           sub: plural(course.students.length, 'student înscris', 'studenți înscriși') + ' · ' + plural(course.quizzes.length, 'test', 'teste') + '. Alege grupa.'
         }),
-        g.list.length
-          ? h('div', { class: 'grid' }, g.list.map(function (x) {
+        h('div', { class: 'zone-bar' },
+          zoneSwitch(function () { route(true); }),
+          h('span', { class: 'muted small' }, zon
+            ? (hiddenHere ? plural(hiddenHere, 'cohortă din alte zone e ascunsă', 'cohorte din alte zone sunt ascunse') + '.' : 'Toate cohortele cursului sunt din ' + CFG.zone.label + '.')
+            : 'Se văd cohortele din toate zonele.')),
+        shown.length
+          ? h('div', { class: 'grid' }, shown.map(function (x) {
             return card('#/curs/' + courseid + '/grupa/' + x.cohort.id, x.cohort.name, plural(x.n, 'student', 'studenți') + ' în acest curs');
           }))
-          : h('p', { class: 'empty' }, 'Niciun student din acest curs nu este într-o cohortă.'),
+          : h('p', { class: 'empty' }, zon && g.list.length
+            ? 'Cursul nu are cohorte din ' + CFG.zone.label + '. Oprește comutatorul ca să le vezi pe celelalte.'
+            : 'Niciun student din acest curs nu este într-o cohortă.'),
         h('p', { class: 'section-label' }, 'Alte grupări'),
         h('div', { class: 'grid' },
+          zoneStudents.size ? card('#/curs/' + courseid + '/grupa/zona', 'Toată ' + CFG.zone.label, plural(zoneStudents.size, 'student', 'studenți') + ' din cohortele ' + CFG.zone.prefix + '…', true) : null,
           card('#/curs/' + courseid + '/grupa/toti', 'Toți studenții cursului', plural(course.students.length, 'student', 'studenți'), true),
           g.without ? card('#/curs/' + courseid + '/grupa/fara', 'Fără cohortă', plural(g.without, 'student', 'studenți') + ' fără nicio cohortă', true) : null),
         others > 0 ? h('p', { class: 'chart-foot' }, plural(others, 'altă cohortă nu are', 'alte cohorte nu au') + ' studenți în acest curs. Le vezi pe toate în ', h('a', { href: '#/cohorte' }, 'Cohorte'), '.') : null
@@ -789,6 +830,11 @@
   // ------------------------------------------------------------------ Raportul grupei
   function resolveGroup(course, cohorts, gid) {
     if (gid === 'toti') return { id: 'toti', name: 'Toți studenții', cohort: null, students: course.students.slice() };
+    if (gid === 'zona') {
+      const ids = new Set();
+      cohorts.forEach(function (c) { if (inZone(c)) c.members.forEach(function (id) { ids.add(id); }); });
+      return { id: 'zona', name: 'Toată ' + CFG.zone.label, cohort: null, students: course.students.filter(function (s) { return ids.has(s.id); }) };
+    }
     if (gid === 'fara') {
       const g = groupsForCourse(course, cohorts);
       return { id: 'fara', name: 'Fără cohortă', cohort: null, students: course.students.filter(function (s) { return !g.inAny.has(s.id); }) };
@@ -1298,10 +1344,14 @@
       const tbody = h('tbody');
       const open = new Set();
 
+      const count = h('span', { class: 'muted small' });
       const draw = function () {
         const q = norm(search.value);
+        const zon = zoneOn();
+        const inScope = cohorts.filter(function (c) { return !zon || inZone(c); });
+        count.textContent = zon ? inScope.length + ' din ' + plural(cohorts.length, 'cohortă', 'cohorte') : plural(cohorts.length, 'cohortă', 'cohorte') + ', toate zonele';
         fill(tbody);
-        cohorts.filter(function (c) { return !q || norm(c.name).includes(q) || norm(c.idnumber).includes(q); }).forEach(function (co) {
+        inScope.filter(function (c) { return !q || norm(c.name).includes(q) || norm(c.idnumber).includes(q); }).forEach(function (co) {
           const inCourses = cohortCourses(co, courses);
           const coursesText = inCourses.map(function (x) { return x.c.name + ' (' + x.n + ')'; }).join(', ');
           const toggle = h('button', { class: 'btn btn-secondary btn-sm', type: 'button', 'aria-expanded': String(open.has(co.id)) }, open.has(co.id) ? 'Ascunde membrii' : 'Membrii');
@@ -1343,7 +1393,7 @@
 
       shell('cohorte', [{ text: 'Cursuri', href: '#/' }, { text: 'Cohorte' }], h('div', null,
         pageHead({ eyebrow: 'Administrare', title: 'Cohorte', sub: 'Toate cohortele din Moodle, inclusiv cele adăugate de alte filiale. Coloana „Cursuri” arată câți membri ai cohortei sunt înscriși la fiecare curs.' }),
-        h('div', { class: 'admin-tools' }, h('label', { class: 'sr-only', for: 'cauta-cohorta' }, 'Caută cohorta'), search, h('span', { class: 'muted small' }, plural(cohorts.length, 'cohortă', 'cohorte'))),
+        h('div', { class: 'admin-tools' }, h('label', { class: 'sr-only', for: 'cauta-cohorta' }, 'Caută cohorta'), search, zoneSwitch(function () { draw(); }), count),
         h('div', { class: 'panel', style: { padding: '0', overflow: 'auto' } },
           h('table', { class: 'list' },
             h('thead', null, h('tr', null, h('th', null, 'Cohortă'), h('th', { class: 'num' }, 'Membri'), h('th', null, 'Cursuri'), h('th', null, h('span', { class: 'sr-only' }, 'Acțiuni')))),
