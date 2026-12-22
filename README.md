@@ -12,6 +12,12 @@ Rapoartele testelor de pe [mditstep.md](https://mditstep.md), pe cursuri și gru
 
 Pe pagina de autentificare, animația din fundal (`fx.js`) arată încercările care urcă spre pragul de 70 de puncte. Cele care trec de prag se aprind în auriu și se leagă între ele. Dacă sistemul cere mișcare redusă, animația stă pe loc.
 
+## Aplicația de telefon și evoluția
+
+- Site-ul se instalează ca aplicație (PWA): Chrome → „Instalează aplicația”. `sw.js` păstrează pe telefon doar fișierele site-ului, niciodată răspunsurile din Moodle.
+- „Cine a avansat” compară începutul și sfârșitul unei săptămâni (luni–duminică). Se calculează din data la care s-a terminat fiecare încercare, cu pragurile de acum.
+- Orice grafic se salvează ca imagine PNG, implicit fără numele studenților.
+
 ## Cum funcționează
 
 Site-ul e static (HTML, CSS, JavaScript) și vorbește direct cu Moodle prin REST API.

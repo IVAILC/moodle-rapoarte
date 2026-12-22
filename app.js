@@ -123,20 +123,28 @@
   function saveSession() { try { sessionStorage.setItem(SESSION_KEY, JSON.stringify(session)); } catch (e) { /* doar în memorie */ } }
   function clearSession() { session = null; try { sessionStorage.removeItem(SESSION_KEY); } catch (e) { /* nimic */ } }
 
+  const LAST_KEY = 'rapoarte.activ';
   let lastActivity = Date.now();
-  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
-    window.addEventListener(ev, function () { lastActivity = Date.now(); }, { passive: true });
-  });
-  setInterval(function () {
-    if (session && Date.now() - lastActivity > CFG.idleMinutes * 60000) {
+  try { if (session) lastActivity = +sessionStorage.getItem(LAST_KEY) || Date.now(); } catch (e) { /* nimic */ }
+  function checkIdle() {
+    if (!session) return;
+    if (Date.now() - lastActivity > CFG.idleMinutes * 60000) {
       logout('Ai fost deconectat după ' + CFG.idleMinutes + ' de minute fără activitate.');
+      return;
     }
-  }, 30000);
+    try { sessionStorage.setItem(LAST_KEY, String(lastActivity)); } catch (e) { /* nimic */ }
+  }
+  document.addEventListener('visibilitychange', checkIdle);
+  ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
+    window.addEventListener(ev, function () { checkIdle(); lastActivity = Date.now(); }, { passive: true, capture: true });
+  });
+  setInterval(checkIdle, 30000);
 
   function logout(msg) {
     clearSession();
     resetCache();
-    closeDrawer();
+    closeDrawer(true, true);
+    while (layers.length) { const l = layers.pop(); l.close(); }
     if (location.hash && location.hash !== '#/') history.replaceState(null, '', location.pathname + location.search);
     renderLogin(msg || 'Te-ai deconectat.', true);
   }
@@ -363,7 +371,7 @@
   }
 
   // Statistica unui student la un test. Notele sunt în procente din nota maximă (aici 100).
-  function stat(q, s) {
+  function stat(q, s, before) {
     const e = cache.attempts.get(q.id + ':' + s.id);
     if (!e) return null;
     if (e.error) return { error: e.error };
@@ -373,6 +381,7 @@
         const g = (a.sumgrades != null && q.sumgrades > 0) ? Math.round((a.sumgrades / q.sumgrades) * 10000) / 100 : null;
         return { t: a.timefinish || a.timemodified || 0, g: g };
       })
+      .filter(function (a) { return before == null || a.t < before; })
       .sort(function (a, b) { return a.t - b.t; });
     const grades = attempts.map(function (a) { return a.g; }).filter(function (g) { return g != null; }).sort(function (a, b) { return b - a; });
     const top = grades.slice(0, 3);
@@ -533,8 +542,230 @@
       parts.push(h('div', { class: 'chart-axis', 'aria-hidden': 'true' }, o.ticks.map(function (v) { return h('span', { style: { left: pct(v, max) } }, fmt(v)); })));
     }
     if (o.foot) parts.push(h('p', { class: 'chart-foot' }, o.foot));
-    return h('figure', { class: 'chart' }, parts);
+    return exportable(h('figure', { class: 'chart' }, parts), function () { return o; });
   }
+
+  // ------------------------------------------------------------------ Graficul ca imagine
+  function exportable(fig, getSpec) {
+    if (!getSpec().rows.length || !getSpec().context) return fig;
+    const b = h('button', { class: 'btn btn-secondary btn-sm chart-save', type: 'button' }, 'Salvează imaginea');
+    fig.append(b);
+    fig.classList.add('can-save');
+    fig.addEventListener('click', function (e) {
+      const hit = e.target.closest('button, a, select, input');
+      if (hit && hit !== b) return;
+      hideTip();
+      openExport(getSpec());
+    });
+    return fig;
+  }
+
+  function drawChart(o, withNames) {
+    const css = getComputedStyle($app.querySelector('main') || document.documentElement);
+    const v = function (n) { return css.getPropertyValue(n).trim(); };
+    // --c poate fi o referință la alt token; o citim ca o culoare calculată
+    const course = o.color || v('--primary');
+    const W = 1080, M = 48, ROW = 46, LW = 300, VW = 130, X0 = M + LW + 18, PW = W - M - VW - X0;
+    const F = 'Inter, system-ui, sans-serif';
+    const cv = document.createElement('canvas');
+    let g = cv.getContext('2d');
+    const wrap = function (text, font, width) {
+      g.font = font;
+      const out = [];
+      let line = '';
+      String(text).split(/\s+/).forEach(function (w) {
+        const t = line ? line + ' ' + w : w;
+        if (line && g.measureText(t).width > width) { out.push(line); line = w; } else line = t;
+      });
+      if (line) out.push(line);
+      return out;
+    };
+    const cut = function (text, width) {
+      if (g.measureText(text).width <= width) return text;
+      while (text.length > 1 && g.measureText(text + '…').width > width) text = text.slice(0, -1);
+      return text.trim() + '…';
+    };
+    const fTitle = '700 36px ' + F, fSub = '400 23px ' + F, fRow = '500 23px ' + F, fVal = '600 23px ' + F, fAx = '400 20px ' + F;
+    const title = wrap(o.title, fTitle, W - 2 * M);
+    const sub = wrap(o.context, fSub, W - 2 * M);
+    const foot = o.foot && withNames ? wrap(o.foot, fSub, W - 2 * M) : [];
+    const legend = [];
+    let lx = M, ly = 0;
+    g.font = fSub;
+    (o.legend || []).forEach(function (l) {
+      const w = 34 + g.measureText(l.text).width + 32;
+      if (lx > M && lx + w > W - M) { lx = M; ly += 36; }
+      legend.push({ x: lx, y: ly, l: l });
+      lx += w;
+    });
+    let y = M;
+    const yTitle = y; y += title.length * 44 + 4;
+    const ySub = y; y += sub.length * 32 + 18;
+    const yLeg = y; if (legend.length) y += ly + 36 + 10;
+    y += 34;
+    const yRows = y; y += o.rows.length * ROW;
+    const yAxis = y; y += 44;
+    const yFoot = y; y += foot.length * 32 + (foot.length ? 14 : 0);
+    const yBrand = y; y += 30 + M - 14;
+    cv.width = W; cv.height = Math.ceil(y);
+    g = cv.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, W, cv.height);
+    g.textBaseline = 'top';
+    const lines = function (arr, font, color, y0, lh) { g.font = font; g.fillStyle = color; arr.forEach(function (t, i) { g.fillText(t, M, y0 + i * lh); }); };
+    lines(title, fTitle, v('--ink'), yTitle, 44);
+    lines(sub, fSub, v('--muted'), ySub, 32);
+
+    const hatch = function () {
+      const p = document.createElement('canvas'); p.width = p.height = 12;
+      const c = p.getContext('2d');
+      c.fillStyle = '#fff'; c.fillRect(0, 0, 12, 12);
+      c.strokeStyle = course; c.lineWidth = 4;
+      [-12, 0, 12].forEach(function (d) { c.beginPath(); c.moveTo(d - 2, 14); c.lineTo(d + 14, -2); c.stroke(); });
+      return g.createPattern(p, 'repeat');
+    };
+    const paint = function (cls) {
+      if (/pass|gain/.test(cls)) return v('--s-pass');
+      if (/below/.test(cls)) return v('--s-below');
+      if (/hatch/.test(cls)) return hatch();
+      return course;
+    };
+    const box = function (cls, x, yy, w, hh) {
+      g.fillStyle = paint(cls); g.fillRect(x, yy, w, hh);
+      if (/hatch/.test(cls)) { g.strokeStyle = course; g.lineWidth = 2; g.strokeRect(x + 1, yy + 1, Math.max(0, w - 2), hh - 2); }
+    };
+    legend.forEach(function (d) {
+      const yy = yLeg + d.y;
+      if (d.l.sw === 'sw-th') { g.fillStyle = v('--ink'); g.fillRect(M === d.x ? d.x + 9 : d.x + 9, yy, 4, 26); }
+      else box(d.l.sw, d.x, yy + 2, 22, 22);
+      g.font = fSub; g.fillStyle = v('--muted'); g.fillText(d.l.text, d.x + 34, yy);
+    });
+
+    const X = function (val) { return X0 + Math.max(0, Math.min(1, val / o.max)) * PW; };
+    g.font = fAx; g.textAlign = 'center';
+    o.ticks.forEach(function (t) {
+      g.fillStyle = v('--line'); g.fillRect(X(t) - 1, yRows, 2, yAxis - yRows);
+      g.fillStyle = v('--muted'); g.fillText(fmt(t), X(t), yAxis + 8);
+    });
+    if (o.threshold != null) {
+      g.fillStyle = v('--ink'); g.fillRect(X(o.threshold) - 1.5, yRows - 4, 3, yAxis - yRows + 4);
+      g.font = '700 20px ' + F; g.fillText('prag ' + fmt(o.threshold), X(o.threshold), yRows - 30);
+    }
+    g.textBaseline = 'middle';
+    o.rows.forEach(function (r, i) {
+      const cy = yRows + i * ROW + ROW / 2;
+      const note = r.note ? ' · ' + r.note : '';
+      g.textAlign = 'right'; g.font = fRow; g.fillStyle = v('--ink');
+      const noteW = g.measureText(note).width;
+      g.fillText(cut(withNames ? r.label : 'Elev ' + (i + 1), LW - noteW) + note, M + LW, cy);
+      let x = X0;
+      r.segs.forEach(function (sg) {
+        if (!(sg.v > 0)) return;
+        const w = Math.max(4, sg.v / o.max * PW);
+        box(sg.cls, x, cy - 14, Math.max(3, w - 3), 28);
+        x += w;
+      });
+      g.textAlign = 'left'; g.font = fVal;
+      const vw = g.measureText(r.value).width;
+      g.fillStyle = '#fff'; g.fillRect(x + 4, cy - 15, vw + 12, 30);
+      g.fillStyle = v('--ink'); g.fillText(r.value, x + 10, cy);
+    });
+    g.textBaseline = 'top'; g.textAlign = 'left';
+    lines(foot, fSub, v('--muted'), yFoot + 4, 32);
+    g.font = fAx; g.fillStyle = v('--muted');
+    g.fillText('Step IT Academy Moldova, ' + fmtDate(Date.now() / 1000), M, yBrand + 6);
+    return cv;
+  }
+
+  function openExport(o) {
+    const prev = document.activeElement;
+    let names = false;
+    let blob = null, seq = 0;
+    const holder = h('div', { class: 'export-preview' });
+    const save = h('button', { class: 'btn btn-primary', type: 'button' }, 'Salvează');
+    const share = h('button', { class: 'btn btn-secondary', type: 'button', hidden: true }, 'Trimite');
+    const cancel = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Închide');
+    const fileName = function () { return slug(o.title + ' ' + o.context).slice(0, 80).replace(/-$/, '') + (names ? '' : '_fara-nume') + '.png'; };
+    const opt = function (val, text) {
+      return h('button', { type: 'button', 'aria-pressed': String(names === val), onclick: function () { names = val; draw(); } }, text);
+    };
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Numele studenților' });
+    const draw = function () {
+      fill(seg, opt(false, 'Fără nume'), opt(true, 'Cu nume'));
+      const cv = drawChart(o, names);
+      cv.setAttribute('role', 'img');
+      cv.setAttribute('aria-label', 'Previzualizare: ' + o.title);
+      fill(holder, cv);
+      blob = null; save.disabled = share.disabled = true;
+      const mine = ++seq;
+      cv.toBlob(function (b) {
+        if (mine !== seq || !b) return;
+        blob = b; save.disabled = share.disabled = false;
+        const f = new File([b], fileName(), { type: 'image/png' });
+        share.hidden = !(navigator.canShare && navigator.canShare({ files: [f] }));
+      }, 'image/png');
+    };
+    const close = function () {
+      dropLayer(layer);
+      wrap.remove();
+      document.removeEventListener('keydown', onKey, true);
+      if (prev && prev.focus && document.contains(prev)) prev.focus({ preventScroll: true });
+    };
+    const onKey = function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
+      if (e.key !== 'Tab') return;
+      const f = Array.prototype.filter.call(wrap.querySelectorAll('button'), function (x) { return !x.disabled && !x.hidden; });
+      const a = f[0], z = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); }
+      else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+    };
+    save.addEventListener('click', function () {
+      if (!blob) return;
+      const url = URL.createObjectURL(blob);
+      const a = h('a', { href: url, download: fileName() });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      toast('Imaginea a fost trimisă la Descărcări.', 'ok');
+    });
+    share.addEventListener('click', async function () {
+      if (!blob) return;
+      try { await navigator.share({ files: [new File([blob], fileName(), { type: 'image/png' })], title: o.title }); }
+      catch (e) { if (e.name !== 'AbortError') toast('Imaginea nu s-a putut trimite. Folosește „Salvează”.', 'err'); }
+    });
+    cancel.addEventListener('click', close);
+    const wrap = h('div', { class: 'modal-wrap' },
+      h('div', { class: 'modal export', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'export-titlu' },
+        h('h2', { id: 'export-titlu' }, 'Graficul ca imagine'),
+        seg, holder,
+        h('div', { class: 'actions' }, cancel, share, save)));
+    wrap.addEventListener('click', function (e) { if (e.target === wrap) close(); });
+    document.body.append(wrap);
+    const layer = pushLayer(close);
+    document.addEventListener('keydown', onKey, true);
+    draw();
+    seg.querySelector('button').focus();
+  }
+
+  // ------------------------------------------------------------------ Butonul „Înapoi” al telefonului
+  // Fiecare fereastră deschisă pune o intrare în istoric, ca Înapoi să închidă fereastra, nu pagina.
+  const layers = [];
+  let skipPops = 0;
+  function pushLayer(close) {
+    const l = { close: close };
+    layers.push(l);
+    history.pushState({ strat: layers.length }, '');
+    return l;
+  }
+  function dropLayer(l, keepHistory) {
+    const i = layers.indexOf(l);
+    if (i < 0) return;
+    layers.splice(i, 1);
+    if (!keepHistory && history.state && history.state.strat) { skipPops++; history.back(); }
+  }
+  window.addEventListener('popstate', function () {
+    if (skipPops > 0) { skipPops--; return; }
+    const l = layers.pop();
+    if (l) l.close();
+  });
 
   // ------------------------------------------------------------------ Ferestre de confirmare
   function confirmModal(o) {
@@ -544,6 +775,7 @@
       const ok = h('button', { class: 'btn ' + (o.danger ? 'btn-danger' : 'btn-primary'), type: 'button', disabled: !!o.typeToConfirm }, o.confirmText);
       const cancel = h('button', { class: 'btn btn-secondary', type: 'button' }, 'Anulează');
       function close(v) {
+        dropLayer(layer);
         wrap.remove();
         document.removeEventListener('keydown', onKey, true);
         if (prev && prev.focus && document.contains(prev)) prev.focus();
@@ -574,6 +806,7 @@
           h('div', { class: 'actions' }, cancel, ok)));
       wrap.addEventListener('click', function (e) { if (e.target === wrap) close(false); });
       document.body.append(wrap);
+      const layer = pushLayer(function () { close(false); });
       document.addEventListener('keydown', onKey, true);
       (input || cancel).focus();
     });
@@ -699,6 +932,27 @@
     }
   }
 
+  // ------------------------------------------------------------------ Aplicația instalabilă
+  let installEvent = null;
+  const installButtons = new Set();
+  function syncInstall() { installButtons.forEach(function (b) { b.hidden = !installEvent; }); }
+  function installButton(cls) {
+    const b = h('button', { class: cls, type: 'button', hidden: !installEvent }, 'Instalează aplicația');
+    b.addEventListener('click', async function () {
+      if (!installEvent) return;
+      const ev = installEvent;
+      installEvent = null;
+      syncInstall();
+      ev.prompt();
+    });
+    installButtons.clear();
+    installButtons.add(b);
+    return b;
+  }
+  window.addEventListener('beforeinstallprompt', function (e) { e.preventDefault(); installEvent = e; syncInstall(); });
+  window.addEventListener('appinstalled', function () { installEvent = null; syncInstall(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function () { /* site-ul merge și fără */ });
+
   // ------------------------------------------------------------------ Autentificare
   function renderLogin(msg, isInfo) {
     closeDrawer();
@@ -747,7 +1001,8 @@
         h('div', { class: 'login-intro' },
           title,
           h('p', { class: 'login-lead' }, 'Încercările și notele elevilor, pe cursuri și grupe.'),
-          h('p', { class: 'login-legend' }, h('span', { class: 'login-line', 'aria-hidden': 'true' }), 'Linia aurie din fundal e pragul de promovare: 70 de puncte din 100.')),
+          h('p', { class: 'login-legend' }, h('span', { class: 'login-line', 'aria-hidden': 'true' }), 'Linia aurie din fundal e pragul de promovare: 70 de puncte din 100.'),
+          installButton('btn btn-onblue login-install')),
         form)));
     if (window.LoginFx) { window.LoginFx.start(canvas); window.LoginFx.decode(title, 'Rapoarte Moodle'); }
     user.focus();
@@ -760,7 +1015,7 @@
       const courses = await getCourses();
       if (t !== routeToken) return;
       shell('curs', null, h('div', null,
-        pageHead({ eyebrow: 'Rapoarte', title: 'Alege cursul', sub: 'Apoi alegi grupa (cohorta) și vezi rezultatele fiecărui student la fiecare test.' }),
+        pageHead({ eyebrow: 'Rapoarte', title: 'Alege cursul', sub: 'Apoi alegi grupa (cohorta) și vezi rezultatele fiecărui student la fiecare test.', actions: [installButton('btn btn-secondary')] }),
         h('div', { class: 'grid' }, courses.map(function (c) {
           return h('a', { class: 'course-card', href: '#/curs/' + c.id, style: { '--c': courseColor(c.id) } },
             h('div', { class: 'course-band' }),
@@ -930,9 +1185,11 @@
     st.els.kpis = h('div', { class: 'kpis' });
     st.els.heat = h('section', { class: 'panel', 'aria-labelledby': 'titlu-tabel' });
     st.els.overall = h('section', { class: 'panel', 'aria-labelledby': 'titlu-incercari' });
+    st.els.evo = h('section', { class: 'panel', 'aria-labelledby': 'titlu-evo' });
     st.els.test = h('section', { class: 'panel', id: 'pe-test', 'aria-labelledby': 'titlu-test' });
-    shell('curs', st.crumbs, h('div', null, head, st.els.kpis, st.els.heat, st.els.test, st.els.overall), st.color);
+    shell('curs', st.crumbs, h('div', null, head, st.els.kpis, st.els.evo, st.els.heat, st.els.test, st.els.overall), st.color);
     renderKpis(st);
+    renderEvo(st);
     renderHeat(st);
     renderTest(st);
     renderOverall(st);
@@ -1081,13 +1338,51 @@
         h('td', { class: 'total' }, String(tot.n)));
     }));
 
+    const list = h('div', { class: 'mlist' }, sortedStudents(st).map(function (s) {
+      const tot = st.tot.get(s.id);
+      let passed = 0;
+      const strip = c.quizzes.map(function (q) {
+        const x = st.stats.get(q.id + ':' + s.id);
+        if (x && x.pass) passed++;
+        const cls = !x || x.error ? 'err' : st.metric === 'n' ? countClass(x.n) : heatClass(st.metric === 'best' ? x.best : x.avg3, q);
+        return h('span', { class: 'mcell ' + cls });
+      });
+      return h('button', { class: 'mcard', type: 'button', 'data-nume': norm(s.name), onclick: function () { openStudent(st, s.id); } },
+        h('span', { class: 'mname' }, s.name, s.suspended ? [' ', h('span', { class: 'badge badge-warn' }, 'suspendat')] : null),
+        h('span', { class: 'mmeta' }, passed + ' din ' + c.quizzes.length + ' promovate, ' + plural(tot.n, 'încercare', 'încercări')),
+        h('span', { class: 'mstrip', 'aria-hidden': 'true' }, strip));
+    }));
+    Array.prototype.forEach.call(tbody.children, function (tr) { tr.setAttribute('data-nume', norm(tr.querySelector('.btn-link').textContent)); });
+    const none = h('p', { class: 'empty', hidden: true }, 'Niciun student nu se potrivește.');
+    const search = h('input', { class: 'input', id: 'cauta-student', type: 'search', placeholder: 'Caută un student', 'aria-label': 'Caută un student', autocomplete: 'off', value: st.find || '' });
+    const applyFind = function () {
+      st.find = search.value;
+      const f = norm(search.value);
+      let n = 0;
+      [tbody, list].forEach(function (box) {
+        Array.prototype.forEach.call(box.children, function (el) { el.hidden = !!f && el.getAttribute('data-nume').indexOf(f) < 0; if (!el.hidden) n++; });
+      });
+      none.hidden = n > 0;
+    };
+    search.addEventListener('input', applyFind);
+    applyFind();
+    const mode = h('button', { class: 'btn-link mmode', type: 'button' });
+    const setMode = function () {
+      st.els.heat.classList.toggle('show-table', !!st.fullTable);
+      mode.textContent = st.fullTable ? 'Arată lista' : 'Arată tabelul complet';
+    };
+    mode.addEventListener('click', function () { st.fullTable = !st.fullTable; setMode(); });
+    setMode();
+
     fill(st.els.heat, 
       h('div', { class: 'panel-head' },
         h('div', null,
           h('h2', { class: 'h2', id: 'titlu-tabel' }, 'Rezultate pe teste'),
-          h('p', { class: 'sub' }, 'Un rând e un student, o coloană e un test. Apasă pe un test ca să vezi graficele lui, sau pe un nume pentru fișa studentului.')),
+          h('p', { class: 'sub only-wide' }, 'Un rând e un student, o coloană e un test. Apasă pe un test ca să vezi graficele lui, sau pe un nume pentru fișa studentului.'),
+          h('p', { class: 'sub only-phone' }, 'Fiecare pătrățel e un test, în ordinea din curs. Apasă pe un student ca să-i vezi toate notele.')),
         h('div', { class: 'panel-tools' }, seg, h('label', { class: 'tool-label', for: 'ordine' }, 'Ordine', sortSel))),
-      legendEl,
+      h('div', { class: 'find-bar' }, search, mode),
+      legendEl, none, list,
       h('div', { class: 'table-scroll' }, h('table', { class: 'heat' }, h('caption', { class: 'sr-only' }, 'Rezultatele grupei ' + st.group.name + ' pe teste'), thead, tbody)));
   }
 
@@ -1118,7 +1413,7 @@
       q.pass = v;
       store.set('prag.' + q.id, String(v));
       computeStats(st);
-      renderKpis(st); renderHeat(st); renderTest(st); renderOverall(st);
+      renderKpis(st); renderEvo(st); renderHeat(st); renderTest(st); renderOverall(st);
       toast('Pragul pentru „' + q.name + '” este acum ' + fmt(v) + '.', 'ok');
     });
 
@@ -1128,11 +1423,14 @@
       if (x && !x.error && x.n) withData.push({ s: s, x: x }); else without.push(s);
     });
 
+    const ctx = st.info.name + ', ' + st.group.name + '. Test: ' + q.name + '.';
+
     // 1. câte încercări
     const byN = withData.slice().sort(function (a, b) { return b.x.n - a.x.n || cmpRo(a.s.name, b.s.name); });
     const nScale = niceScale(byN.length ? byN[0].x.n : 1);
     const chartN = hbarChart({
       title: 'Câte încercări are fiecare student',
+      context: ctx, color: st.color,
       sub: 'Împărțite după nota obținută față de prag.',
       legend: [{ sw: 'sw-pass', text: 'promovate (≥ ' + fmt(q.pass) + ')' }, { sw: 'sw-below', text: 'sub prag' }],
       rows: byN.map(function (d) {
@@ -1155,6 +1453,7 @@
     const fewer = byAvg.filter(function (d) { return d.x.top.length < 3; }).length;
     const chartAvg = hbarChart({
       title: 'Media celor mai bune 3 rezultate',
+      context: ctx, color: st.color,
       sub: fewer ? plural(fewer, 'student are', 'studenți au') + ' mai puțin de 3 încercări: bara hașurată și nota „2 din 3” arată din câte e făcută media.' : 'Toți studenții de aici au cel puțin 3 încercări.',
       legend: [{ sw: 'sw-bar', text: '3 încercări sau mai multe' }, { sw: 'sw-hatch', text: 'mai puțin de 3' }, { sw: 'sw-th', text: 'pragul de promovare' }],
       rows: byAvg.map(function (d) {
@@ -1196,6 +1495,7 @@
           h('p', { class: 'sub' }, 'Totalul pe student, la toate cele ' + plural(st.course.quizzes.length, 'test', 'teste') + ' din curs. Fiecare test are pragul lui.'))),
       hbarChart({
         title: 'Câte teste a dat fiecare student',
+        context: st.info.name + ', ' + st.group.name + '. Toate testele.', color: st.color,
         legend: [{ sw: 'sw-pass', text: 'promovate (fiecare test cu pragul lui)' }, { sw: 'sw-below', text: 'sub prag' }],
         rows: rows.map(function (d) {
           const ungraded = d.t.n - d.t.pass - d.t.below;
@@ -1211,6 +1511,202 @@
         emptyText: 'Nimeni din grupă nu a dat încă vreun test.',
         foot: zero.length ? 'Fără nicio încercare: ' + namesList(zero, 15) + '.' : null
       }));
+  }
+
+  // ------------------------------------------------------------------ Evoluția pe săptămâni
+  // Totul se calculează din datele la care s-au terminat încercările, deci merge și pentru săptămâni trecute.
+  function weekStart(off) {
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - (d.getDay() + 6) % 7 + off * 7);
+    return Math.floor(d.getTime() / 1000);
+  }
+  function weekLabel(off) {
+    const f = function (ts) { return fmtDate(ts).slice(0, 5); };
+    const range = f(weekStart(off)) + ' – ' + f(weekStart(off + 1) - 43200);
+    return off === 0 ? 'Săptămâna aceasta, ' + range : off === -1 ? 'Săptămâna precedentă, ' + range : range;
+  }
+
+  function evoValue(st, s, cut) {
+    const e = st.evo;
+    if (e.metric === 'avg') {
+      const q = st.course.quizzes.find(function (x) { return x.id === e.qid; });
+      const x = stat(q, s, cut);
+      return x && !x.error && x.avg3 != null ? Math.round(x.avg3 * 10) / 10 : 0;
+    }
+    let v = 0;
+    st.course.quizzes.forEach(function (q) {
+      const x = stat(q, s, cut);
+      if (!x || x.error) return;
+      v += e.metric === 'n' ? x.n : (x.pass > 0 ? 1 : 0);
+    });
+    return v;
+  }
+
+  function ranks(list, key) {
+    const m = new Map();
+    list.slice().sort(function (a, b) { return b[key] - a[key]; }).forEach(function (d, i, arr) {
+      m.set(d.s.id, i && arr[i - 1][key] === d[key] ? m.get(arr[i - 1].s.id) : i + 1);
+    });
+    return m;
+  }
+
+  function renderEvo(st) {
+    let first = Infinity;
+    st.students.forEach(function (s) {
+      st.course.quizzes.forEach(function (q) {
+        const x = st.stats.get(q.id + ':' + s.id);
+        if (x && !x.error && x.n && x.attempts[0].t) first = Math.min(first, x.attempts[0].t);
+      });
+    });
+    if (first === Infinity) { st.els.evo.hidden = true; return; }
+    st.els.evo.hidden = false;
+    if (st.evoStop) st.evoStop();
+    st.evo = st.evo || { off: 0, metric: 'pass', qid: st.qid, all: false };
+    const e = st.evo;
+    let minOff = 0;
+    while (weekStart(minOff) > first && minOff > -260) minOff--;
+
+    const CAP = 20, RH = 36;
+    const rowEls = new Map();
+    let timer = 0, spec = { rows: [], context: ' ' };
+
+    const prevB = h('button', { class: 'btn btn-secondary btn-sm', type: 'button' }, '‹ Săptămâna precedentă');
+    const nextB = h('button', { class: 'btn btn-secondary btn-sm', type: 'button' }, 'Următoarea ›');
+    const play = h('button', { class: 'btn btn-primary btn-sm', type: 'button' }, 'Redă evoluția');
+    const label = h('p', { class: 'evo-week', 'aria-live': 'polite' });
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Ce se compară' });
+    const sel = h('select', { class: 'select', id: 'evo-test' }, st.course.quizzes.map(function (q) { return h('option', { value: String(q.id), selected: q.id === e.qid }, q.name); }));
+    const selWrap = h('label', { class: 'tool-label', for: 'evo-test' }, 'Test', sel);
+    const summary = h('div', { class: 'evo-summary' });
+    const plot = h('div', { class: 'evo-plot', role: 'list', 'aria-label': 'Evoluția studenților' });
+    const grid = h('div', { class: 'chart-grid', 'aria-hidden': 'true' });
+    const axis = h('div', { class: 'chart-axis', 'aria-hidden': 'true' });
+    const more = h('button', { class: 'btn-link evo-more', type: 'button', onclick: function () { e.all = !e.all; draw(); } });
+    const legend = h('ul', { class: 'legend' },
+      h('li', null, h('span', { class: 'sw sw-bar', 'aria-hidden': 'true' }), 'la începutul săptămânii'),
+      h('li', null, h('span', { class: 'sw sw-pass', 'aria-hidden': 'true' }), 'câștigat în săptămâna aleasă'),
+      h('li', null, h('b', null, '▲2'), ' = a urcat 2 locuri în grupă'));
+
+    const row = function (s) {
+      let r = rowEls.get(s.id);
+      if (r) return r;
+      r = { base: h('div', { class: 'evo-base' }), gain: h('div', { class: 'evo-gain' }), val: h('span', { class: 'crow-val' }), move: h('span', { class: 'evo-move' }), tip: [] };
+      const area = h('div', { class: 'crow-area', tabindex: '0', role: 'img' }, r.base, r.gain, r.val);
+      bindTip(area, function () { return r.tip; });
+      r.area = area;
+      r.el = h('div', { class: 'crow evo-row', role: 'listitem' },
+        h('div', { class: 'evo-name' }, r.move, h('button', { class: 'crow-label', type: 'button', title: s.name, onclick: function () { openStudent(st, s.id); } }, s.name)), area);
+      rowEls.set(s.id, r);
+      return r;
+    };
+
+    function draw() {
+      const cut0 = weekStart(e.off), cut1 = weekStart(e.off + 1);
+      const data = st.students.map(function (s) { return { s: s, a: evoValue(st, s, cut0), b: evoValue(st, s, cut1) }; });
+      const ra = ranks(data, 'a'), rb = ranks(data, 'b');
+      data.forEach(function (d) { d.diff = Math.round((d.b - d.a) * 10) / 10; d.move = ra.get(d.s.id) - rb.get(d.s.id); });
+      data.sort(function (x, y) { return y.b - x.b || y.diff - x.diff || cmpRo(x.s.name, y.s.name); });
+      const active = data.filter(function (d) { return d.b > 0 || d.a > 0; });
+      const shown = e.all ? active : active.slice(0, CAP);
+      const up = data.filter(function (d) { return d.diff > 0; }).sort(function (x, y) { return y.diff - x.diff || cmpRo(x.s.name, y.s.name); });
+
+      // scara rămâne aceeași în toate săptămânile, ca barele să se poată compara
+      let sc;
+      if (e.metric === 'avg') sc = { max: 100, ticks: [0, 25, 50, 75, 100] };
+      else if (e.metric === 'pass') { const n = st.course.quizzes.length; sc = niceScale(n); sc.max = Math.max(sc.max, n); }
+      else sc = niceScale(Math.max.apply(null, st.students.map(function (s) { return st.tot.get(s.id).n; })));
+      const q = st.course.quizzes.find(function (x) { return x.id === e.qid; });
+      const thr = e.metric === 'avg' ? q.pass : null;
+      fill(grid, sc.ticks.map(function (v) { return h('div', { class: 'gl', style: { left: pct(v, sc.max) } }); }),
+        thr != null ? [h('div', { class: 'th', style: { left: pct(thr, sc.max) } }), h('div', { class: 'th-label', style: { left: pct(thr, sc.max) } }, 'prag ' + fmt(thr))] : null);
+      fill(axis, sc.ticks.map(function (v) { return h('span', { style: { left: pct(v, sc.max) } }, fmt(v)); }));
+
+      fill(seg, [['pass', 'Teste promovate'], ['avg', 'Media celor mai bune 3'], ['n', 'Încercări']].map(function (m) {
+        return h('button', { type: 'button', 'aria-pressed': String(e.metric === m[0]), onclick: function () { e.metric = m[0]; draw(); } }, m[1]);
+      }));
+      selWrap.hidden = e.metric !== 'avg';
+      label.textContent = weekLabel(e.off);
+      prevB.disabled = e.off <= minOff;
+      nextB.disabled = e.off >= 0;
+
+      const sign = function (d) { return (d > 0 ? '+' : '−') + fmt(Math.abs(d)); };
+      const keep = new Set();
+      const fresh = [];
+      shown.forEach(function (d, i) {
+        const isNew = !rowEls.has(d.s.id) || !rowEls.get(d.s.id).el.isConnected;
+        const r = row(d.s);
+        keep.add(d.s.id);
+        if (isNew) { fresh.push(r); r.base.style.width = '0%'; r.gain.style.width = '0%'; r.gain.style.left = '0%'; r.val.style.left = '0%'; r.el.style.transform = 'translateY(' + i * RH + 'px)'; r.el.style.opacity = '0'; plot.append(r.el); }
+        r.next = function () {
+          const base = Math.min(d.a, d.b);
+          r.base.style.width = pct(base, sc.max);
+          r.gain.style.left = pct(base, sc.max);
+          r.gain.style.width = pct(Math.max(0, d.diff), sc.max);
+          r.val.style.left = pct(d.b, sc.max);
+          r.el.style.opacity = '1';
+          r.el.style.transform = 'translateY(' + i * RH + 'px)';
+        };
+        fill(r.val, fmt(d.b), d.diff ? h('b', { class: d.diff > 0 ? 'up' : 'down' }, ' ' + sign(d.diff)) : null);
+        r.move.textContent = d.move > 0 ? '▲' + d.move : d.move < 0 ? '▼' + -d.move : '';
+        r.move.className = 'evo-move ' + (d.move > 0 ? 'up' : d.move < 0 ? 'down' : '');
+        r.el.classList.toggle('adv', d.diff > 0);
+        r.tip = [d.s.name, 'La început: ' + fmt(d.a) + ' · la sfârșit: ' + fmt(d.b), 'Locul ' + ra.get(d.s.id) + ' → locul ' + rb.get(d.s.id)];
+        r.area.setAttribute('aria-label', d.s.name + ': de la ' + fmt(d.a) + ' la ' + fmt(d.b));
+      });
+      rowEls.forEach(function (r, id) { if (!keep.has(id)) r.el.remove(); });
+      if (fresh.length) void plot.offsetHeight;
+      shown.forEach(function (d) { rowEls.get(d.s.id).next(); });
+      plot.style.height = 24 + shown.length * RH + 'px';
+      more.hidden = active.length <= CAP;
+      more.textContent = e.all ? 'Arată doar primii ' + CAP : 'Arată toți cei ' + active.length;
+
+      const what = e.metric === 'avg' ? 'Media celor mai bune 3 la ' + q.name : e.metric === 'n' ? 'Încercări la toate testele' : 'Teste promovate din ' + st.course.quizzes.length;
+      fill(summary,
+        h('p', { class: 'evo-count' }, up.length ? plural(up.length, 'student a avansat', 'studenți au avansat') + ' din ' + st.students.length : 'Nimeni nu a avansat în această săptămână.'),
+        up.length ? h('div', { class: 'chips' }, up.slice(0, 8).map(function (d) {
+          return h('button', { class: 'chip pass', type: 'button', onclick: function () { openStudent(st, d.s.id); } }, d.s.name + ' ' + sign(d.diff));
+        }), up.length > 8 ? h('span', { class: 'chip' }, 'și încă ' + (up.length - 8)) : null) : null);
+
+      spec = {
+        title: 'Evoluția: ' + weekLabel(e.off).replace(/^S/, 's'), context: st.info.name + ', ' + st.group.name + '. ' + what + '.', color: st.color,
+        legend: [{ sw: 'sw-bar', text: 'la începutul săptămânii' }, { sw: 'sw-pass', text: 'câștigat în această săptămână' }],
+        rows: shown.map(function (d) { return { label: d.s.name, value: fmt(d.b) + (d.diff ? ' ' + sign(d.diff) : ''), segs: [{ v: Math.min(d.a, d.b), cls: 'seg-main' }, { v: Math.max(0, d.diff), cls: 'seg-gain' }] }; }),
+        max: sc.max, ticks: sc.ticks, threshold: thr
+      };
+    }
+
+    const stop = function () { clearInterval(timer); timer = 0; play.textContent = 'Redă evoluția'; };
+    st.evoStop = stop;
+    const go = function (off) { stop(); e.off = Math.max(minOff, Math.min(0, off)); draw(); };
+    prevB.addEventListener('click', function () { go(e.off - 1); });
+    nextB.addEventListener('click', function () { go(e.off + 1); });
+    sel.addEventListener('change', function () { e.qid = +sel.value; draw(); });
+    play.addEventListener('click', function () {
+      if (timer) { stop(); return; }
+      e.off = Math.max(minOff, -11);
+      play.textContent = 'Oprește';
+      draw();
+      timer = setInterval(function () {
+        if (!plot.isConnected || e.off >= 0) { stop(); return; }
+        e.off++;
+        draw();
+        if (e.off >= 0) stop();
+      }, 1600);
+    });
+
+    fill(st.els.evo,
+      h('div', { class: 'panel-head' },
+        h('div', null,
+          h('h2', { class: 'h2', id: 'titlu-evo' }, 'Cine a avansat'),
+          h('p', { class: 'sub' }, 'Cum s-au schimbat rezultatele de la o săptămână la alta. „Redă evoluția” trece prin ultimele 12 săptămâni.')),
+        h('div', { class: 'panel-tools' }, seg, selWrap)),
+      h('div', { class: 'evo-nav' }, prevB, label, nextB, play),
+      summary, legend);
+    draw();
+    const fig = h('figure', { class: 'chart evo' }, h('div', { class: 'evo-body' }, grid, plot), axis, more);
+    st.els.evo.append(exportable(fig, function () { return spec; }));
+    if (!fig.classList.contains('can-save')) { fig.classList.add('can-save'); }
   }
 
   function exportCsv(st) {
@@ -1242,8 +1738,9 @@
 
   // ------------------------------------------------------------------ Fișa studentului
   let drawerEls = null;
-  function closeDrawer(silent) {
+  function closeDrawer(silent, keepHistory) {
     if (!drawerEls) return;
+    dropLayer(drawerEls.layer, keepHistory);
     drawerEls.backdrop.remove();
     drawerEls.drawer.remove();
     document.removeEventListener('keydown', drawerEls.onKey, true);
@@ -1268,6 +1765,7 @@
     const onKey = function (e) { if (e.key === 'Escape' && !document.querySelector('.modal-wrap')) { e.preventDefault(); closeDrawer(); } };
     drawerEls = { drawer: drawer, backdrop: backdrop, onKey: onKey, prev: document.activeElement };
     document.body.append(backdrop, drawer);
+    drawerEls.layer = pushLayer(function () { closeDrawer(); });
     document.addEventListener('keydown', onKey, true);
     closeBtn.focus();
 
@@ -1304,7 +1802,7 @@
       actions.push(h('button', { class: 'btn btn-danger-outline btn-sm', type: 'button', onclick: async function () { after(await actDeleteUser(u)); } }, 'Șterge contul'));
 
       fill(body, 
-        h('table', { class: 'list' },
+        h('table', { class: 'list list-fisa' },
           h('thead', null, h('tr', null, h('th', null, 'Test'), h('th', { class: 'num' }, 'Încercări'), h('th', { class: 'num' }, 'Cea mai bună'), h('th', { class: 'num' }, 'Media top 3'), h('th', null, 'Toate notele (zi.lună)'))),
           h('tbody', null, rows)),
         h('div', { class: 'danger-zone', style: { marginTop: '1.5rem' } },
@@ -1395,7 +1893,7 @@
         pageHead({ eyebrow: 'Administrare', title: 'Cohorte', sub: 'Toate cohortele din Moodle, inclusiv cele adăugate de alte filiale. Coloana „Cursuri” arată câți membri ai cohortei sunt înscriși la fiecare curs.' }),
         h('div', { class: 'admin-tools' }, h('label', { class: 'sr-only', for: 'cauta-cohorta' }, 'Caută cohorta'), search, zoneSwitch(function () { draw(); }), count),
         h('div', { class: 'panel', style: { padding: '0', overflow: 'auto' } },
-          h('table', { class: 'list' },
+          h('table', { class: 'list list-cohorte' },
             h('thead', null, h('tr', null, h('th', null, 'Cohortă'), h('th', { class: 'num' }, 'Membri'), h('th', null, 'Cursuri'), h('th', null, h('span', { class: 'sr-only' }, 'Acțiuni')))),
             tbody))));
       draw();
